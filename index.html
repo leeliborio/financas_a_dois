@@ -1514,8 +1514,14 @@
             </div>
             <div class="field" id="rcEmpresaField" style="display:none;"><label>Empresa</label><input type="text"
                     id="rcEmpresa" placeholder="Ex: Enel, Vivo, Sabesp..."></div>
+            <div class="field">
+                <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                    <input type="checkbox" id="rcIsVariable" style="width:auto; margin:0;">
+                    Valor variável (editar a cada mês)
+                </label>
+            </div>
             <div class="field-row">
-                <div class="field"><label>Valor mensal (R$)</label><input type="number" id="rcVal" step="0.01"
+                <div class="field" id="rcValField"><label>Valor mensal (R$)</label><input type="number" id="rcVal" step="0.01"
                         placeholder="0,00"></div>
                 <div class="field"><label>Dia do vencimento</label><input type="number" id="rcDay" min="1" max="31"
                         placeholder="Ex: 10"></div>
@@ -1772,10 +1778,14 @@
                 } else {
                     const tx = { id: uid(), date, "desc": desc, cat, type: pendingType, val };
                     if (isContasCat(cat) && empresa) tx.empresa = empresa;
+                    if (window._pendingRecurId) {
+                        tx.recurId = window._pendingRecurId;
+                    }
                     
                     await supabaseClient.from('transactions').insert(tx);
                     state.transactions.push(tx);
                 }
+                window._pendingRecurId = null;
                 overlayTx.classList.remove('open');
                 renderAll();
                 saveState();
@@ -1797,6 +1807,8 @@
             document.getElementById('rcVal').value = '';
             document.getElementById('rcDay').value = '';
             document.getElementById('rcEmpresa').value = '';
+            document.getElementById('rcIsVariable').checked = false;
+            document.getElementById('rcValField').style.display = 'block';
             populateCatSelect(document.getElementById('rcCat'), 'despesa');
             toggleEmpresaField('rc');
             overlayRecur.classList.add('open');
@@ -1808,14 +1820,20 @@
             editingRcId = id;
             document.getElementById('rcModalTitle').textContent = 'Editar conta fixa';
             document.getElementById('rcDesc').value = rc.desc;
-            document.getElementById('rcVal').value = rc.val;
+            document.getElementById('rcVal').value = rc.val || '';
             document.getElementById('rcDay').value = rc.day;
             document.getElementById('rcEmpresa').value = rc.empresa || '';
+            document.getElementById('rcIsVariable').checked = rc.is_variable || false;
+            document.getElementById('rcValField').style.display = rc.is_variable ? 'none' : 'block';
             populateCatSelect(document.getElementById('rcCat'), 'despesa');
             document.getElementById('rcCat').value = rc.cat;
             toggleEmpresaField('rc');
             overlayRecur.classList.add('open');
         };
+
+        document.getElementById('rcIsVariable').addEventListener('change', (e) => {
+            document.getElementById('rcValField').style.display = e.target.checked ? 'none' : 'block';
+        });
 
         document.getElementById('cancelRc').addEventListener('click', () => overlayRecur.classList.remove('open'));
         overlayRecur.addEventListener('click', e => { if (e.target === overlayRecur) overlayRecur.classList.remove('open'); });
@@ -1823,10 +1841,11 @@
         document.getElementById('saveRc').addEventListener('click', async () => {
             const desc = document.getElementById('rcDesc').value.trim();
             const cat = document.getElementById('rcCat').value;
-            const val = parseFloat(document.getElementById('rcVal').value);
+            const isVariable = document.getElementById('rcIsVariable').checked;
+            const val = isVariable ? 0 : parseFloat(document.getElementById('rcVal').value);
             const day = parseInt(document.getElementById('rcDay').value, 10);
             const empresa = document.getElementById('rcEmpresa').value.trim();
-            if (!desc || !val || !day || day < 1 || day > 31) { alert('Preencha descrição, valor e um dia de vencimento válido (1 a 31).'); return; }
+            if (!desc || (!isVariable && !val) || !day || day < 1 || day > 31) { alert('Preencha descrição, valor (se não for variável) e um dia de vencimento válido (1 a 31).'); return; }
 
             const btn = document.getElementById('saveRc');
             const originalText = btn.textContent;
@@ -1837,17 +1856,17 @@
                 if (editingRcId) {
                     const rc = state.recurring.find(r => r.id === editingRcId);
                     if (rc) {
-                        rc.desc = desc; rc.cat = cat; rc.val = val; rc.day = day;
+                        rc.desc = desc; rc.cat = cat; rc.val = val; rc.day = day; rc.is_variable = isVariable;
                         if (isContasCat(cat) && empresa) rc.empresa = empresa;
                         else rc.empresa = null;
 
                         await supabaseClient.from('recurring_bills').update({
-                            "desc": desc, cat, val, day, empresa: rc.empresa
+                            "desc": desc, cat, val, day, empresa: rc.empresa, is_variable: isVariable
                         }).eq('id', editingRcId);
                     }
                     editingRcId = null;
                 } else {
-                    const rc = { id: uid(), "desc": desc, cat, val, day };
+                    const rc = { id: uid(), "desc": desc, cat, val, day, is_variable: isVariable };
                     if (isContasCat(cat) && empresa) rc.empresa = empresa;
                     
                     await supabaseClient.from('recurring_bills').insert(rc);
@@ -1950,7 +1969,7 @@
             state.recurring.forEach(rc => {
                 // Check if already has a transaction with this recurId in the current month
                 const exists = state.transactions.some(t => t.recurId === rc.id && t.date.slice(0, 7) === currentMonth);
-                if (!exists) {
+                if (!exists && !rc.is_variable) {
                     const dateStr = currentMonth + '-' + String(rc.day).padStart(2, '0');
                     const tx = {
                         id: uid(),
@@ -2150,7 +2169,7 @@
             <div class="t">${rc.desc} ${rc.empresa ? `<small style="color:var(--paper-dim); font-weight:normal;">(${rc.empresa})</small>` : ''}</div>
             <div class="s">Dia ${rc.day} • <span class="tag" style="padding:1px 6px; font-size:10px;"><span class="sw" style="background:${meta.color}"></span>${meta.emoji} ${rc.cat}</span></div>
             </div>
-          <div class="recur-val">${fmtBRL(rc.val)}</div>
+          <div class="recur-val">${rc.is_variable ? '<span style="font-size:11px; font-weight:normal; color:var(--paper-dim);">Valor variável</span>' : fmtBRL(rc.val)}</div>
           <button class="icon-btn" onclick="event.stopPropagation(); delRecur('${rc.id}')">🗑️</button>
         </div>
       `;
@@ -2338,7 +2357,7 @@
               <span class="slider"></span>
             </label>
           </div>
-          <div class="bill-card-val">${fmtBRL(bs.bill.val)}</div>
+          <div class="bill-card-val">${bs.launched ? fmtBRL(bs.launched.val) : (bs.bill.is_variable ? '<span style="font-size:12px; font-weight:normal; color:var(--paper-dim);">Variável</span>' : fmtBRL(bs.bill.val))}</div>
         </div>
       `;
                 }).join('') + `</div>`;
@@ -2350,6 +2369,25 @@
                 if (isPaid) {
                     const rc = state.recurring.find(r => r.id === recurId);
                     if (!rc) return;
+                    
+                    if (rc.is_variable) {
+                        // Reverter visualmente até que salve o lançamento
+                        renderAll();
+                        // Abrir modal de lançamento preenchido para o usuário
+                        editingTxId = null;
+                        document.getElementById('txModalTitle').textContent = 'Lançar Conta Fixa';
+                        document.getElementById('saveTx').textContent = 'Salvar';
+                        const dayStr = String(Math.min(rc.day, 28)).padStart(2, '0');
+                        document.getElementById('txDate').value = `${currentMonth}-${dayStr}`;
+                        document.getElementById('txDesc').value = rc.desc;
+                        document.getElementById('txVal').value = '';
+                        document.getElementById('txEmpresa').value = rc.empresa || '';
+                        setPendingType('despesa', rc.cat);
+                        window._pendingRecurId = rc.id;
+                        overlayTx.classList.add('open');
+                        return;
+                    }
+
                     const day = String(Math.min(rc.day, 28)).padStart(2, '0');
                     const tx = {
                         id: uid(),
