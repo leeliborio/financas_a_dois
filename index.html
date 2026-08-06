@@ -10,6 +10,7 @@
         href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap"
         rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <style>
         :root {
             --ink: #152321;
@@ -1579,6 +1580,10 @@
         const monthNames = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
         const weekdayNames = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 
+        const supabaseUrl = 'https://mlpmydkafmlaospmsekm.supabase.co';
+        const supabaseKey = 'sb_publishable_nraYoNSvrFY0ZOROPybNaw_8Mh_QjxT';
+        const supabaseClient = window.supabase.createClient(supabaseUrl, supabaseKey);
+
         let state = {
             transactions: [],   // {id, date:'YYYY-MM-DD', desc, cat, type:'receita'|'despesa', val, empresa?, recurId?}
             recurring: [],      // {id, desc, cat, val, day, empresa?}
@@ -1608,22 +1613,42 @@
 
         async function loadState() {
             try {
-                const r = await window.storage.get(STORAGE_KEY, false);
-                if (r && r.value) {
-                    const parsed = JSON.parse(r.value);
-                    state = Object.assign(state, parsed);
-                    if (!state.categories) state.categories = JSON.parse(JSON.stringify(DEFAULT_CATEGORIES));
+                const [txs, recs, cats, buds] = await Promise.all([
+                    supabaseClient.from('transactions').select('*'),
+                    supabaseClient.from('recurring_bills').select('*'),
+                    supabaseClient.from('categories').select('*'),
+                    supabaseClient.from('budgets').select('*')
+                ]);
+
+                if (txs.data) state.transactions = txs.data;
+                if (recs.data) state.recurring = recs.data;
+                
+                if (buds.data) {
+                    state.budgets = {};
+                    buds.data.forEach(b => state.budgets[b.cat_name] = b.monthly_limit);
                 }
-            } catch (e) { /* no data yet */ }
+
+                if (cats.data && cats.data.length > 0) {
+                    state.categories = { receita: [], despesa: [] };
+                    cats.data.forEach(c => {
+                        if (c.type === 'receita') state.categories.receita.push(c);
+                        if (c.type === 'despesa') state.categories.despesa.push(c);
+                    });
+                } else {
+                    state.categories = JSON.parse(JSON.stringify(DEFAULT_CATEGORIES));
+                }
+            } catch (e) { console.error('Erro ao carregar do Supabase', e); }
+
             const d = new Date();
             currentMonth = state.lastMonth || (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'));
             buildEmojiPresets();
             renderAll();
         }
+
+        // saveState is now mostly deprecated since we'll save synchronously in each action, 
+        // but we keep it for minor things like month change.
         async function saveState() {
-            state.lastMonth = currentMonth;
-            try { await window.storage.set(STORAGE_KEY, JSON.stringify(state), false); }
-            catch (e) { console.error('Falha ao salvar', e); }
+            // we don't save everything anymore!
         }
 
         function populateCatSelect(sel, type, selectedValue) {
@@ -1719,7 +1744,7 @@
             openCatModal('despesa');
         });
 
-        document.getElementById('saveTx').addEventListener('click', () => {
+        document.getElementById('saveTx').addEventListener('click', async () => {
             const date = document.getElementById('txDate').value;
             const desc = document.getElementById('txDesc').value.trim();
             const cat = document.getElementById('txCat').value;
@@ -1727,21 +1752,40 @@
             const val = parseFloat(document.getElementById('txVal').value);
             if (!date || !desc || !val || val <= 0) { alert('Preencha data, descrição e um valor válido.'); return; }
 
-            if (editingTxId) {
-                const existing = state.transactions.find(t => t.id === editingTxId);
-                if (existing) {
-                    existing.date = date; existing.desc = desc; existing.cat = cat; existing.type = pendingType; existing.val = val;
-                    if (isContasCat(cat) && empresa) existing.empresa = empresa; else delete existing.empresa;
+            const btn = document.getElementById('saveTx');
+            const originalText = btn.textContent;
+            btn.textContent = 'Salvando...';
+            btn.disabled = true;
+
+            try {
+                if (editingTxId) {
+                    const existing = state.transactions.find(t => t.id === editingTxId);
+                    if (existing) {
+                        existing.date = date; existing.desc = desc; existing.cat = cat; existing.type = pendingType; existing.val = val;
+                        if (isContasCat(cat) && empresa) existing.empresa = empresa; else existing.empresa = null;
+                        
+                        await supabaseClient.from('transactions').update({
+                            date, "desc": desc, cat, type: pendingType, val, empresa: existing.empresa
+                        }).eq('id', editingTxId);
+                    }
+                    editingTxId = null;
+                } else {
+                    const tx = { id: uid(), date, "desc": desc, cat, type: pendingType, val };
+                    if (isContasCat(cat) && empresa) tx.empresa = empresa;
+                    
+                    await supabaseClient.from('transactions').insert(tx);
+                    state.transactions.push(tx);
                 }
-                editingTxId = null;
-            } else {
-                const tx = { id: uid(), date, desc, cat, type: pendingType, val };
-                if (isContasCat(cat) && empresa) tx.empresa = empresa;
-                state.transactions.push(tx);
+                overlayTx.classList.remove('open');
+                renderAll();
+                saveState();
+            } catch(e) {
+                console.error(e);
+                alert('Erro ao salvar no banco de dados.');
+            } finally {
+                btn.textContent = originalText;
+                btn.disabled = false;
             }
-            overlayTx.classList.remove('open');
-            renderAll();
-            saveState();
         });
 
         /* ---------------- Recurring accounts modal ---------------- */
@@ -1776,7 +1820,7 @@
         document.getElementById('cancelRc').addEventListener('click', () => overlayRecur.classList.remove('open'));
         overlayRecur.addEventListener('click', e => { if (e.target === overlayRecur) overlayRecur.classList.remove('open'); });
 
-        document.getElementById('saveRc').addEventListener('click', () => {
+        document.getElementById('saveRc').addEventListener('click', async () => {
             const desc = document.getElementById('rcDesc').value.trim();
             const cat = document.getElementById('rcCat').value;
             const val = parseFloat(document.getElementById('rcVal').value);
@@ -1784,23 +1828,42 @@
             const empresa = document.getElementById('rcEmpresa').value.trim();
             if (!desc || !val || !day || day < 1 || day > 31) { alert('Preencha descrição, valor e um dia de vencimento válido (1 a 31).'); return; }
 
-            if (editingRcId) {
-                const rc = state.recurring.find(r => r.id === editingRcId);
-                if (rc) {
-                    rc.desc = desc; rc.cat = cat; rc.val = val; rc.day = day;
-                    if (isContasCat(cat) && empresa) rc.empresa = empresa;
-                    else delete rc.empresa;
-                }
-                editingRcId = null;
-            } else {
-                const rc = { id: uid(), desc, cat, val, day };
-                if (isContasCat(cat) && empresa) rc.empresa = empresa;
-                state.recurring.push(rc);
-            }
+            const btn = document.getElementById('saveRc');
+            const originalText = btn.textContent;
+            btn.textContent = 'Salvando...';
+            btn.disabled = true;
 
-            overlayRecur.classList.remove('open');
-            renderAll();
-            saveState();
+            try {
+                if (editingRcId) {
+                    const rc = state.recurring.find(r => r.id === editingRcId);
+                    if (rc) {
+                        rc.desc = desc; rc.cat = cat; rc.val = val; rc.day = day;
+                        if (isContasCat(cat) && empresa) rc.empresa = empresa;
+                        else rc.empresa = null;
+
+                        await supabaseClient.from('recurring_bills').update({
+                            "desc": desc, cat, val, day, empresa: rc.empresa
+                        }).eq('id', editingRcId);
+                    }
+                    editingRcId = null;
+                } else {
+                    const rc = { id: uid(), "desc": desc, cat, val, day };
+                    if (isContasCat(cat) && empresa) rc.empresa = empresa;
+                    
+                    await supabaseClient.from('recurring_bills').insert(rc);
+                    state.recurring.push(rc);
+                }
+
+                overlayRecur.classList.remove('open');
+                renderAll();
+                saveState();
+            } catch(e) {
+                console.error(e);
+                alert('Erro ao salvar conta fixa no banco.');
+            } finally {
+                btn.textContent = originalText;
+                btn.disabled = false;
+            }
         });
 
         /* ---------------- New Category Modal ---------------- */
@@ -1834,7 +1897,7 @@
         }
         document.getElementById('openAddCat').addEventListener('click', () => { catModalContext = null; openCatModal('despesa'); });
 
-        document.getElementById('saveCat').addEventListener('click', () => {
+        document.getElementById('saveCat').addEventListener('click', async () => {
             const name = document.getElementById('catName').value.trim();
             const emoji = document.getElementById('catEmoji').value.trim();
             const color = document.getElementById('catColor').value;
@@ -1845,27 +1908,45 @@
                 alert('Já existe uma categoria com este nome.'); return;
             }
 
-            const newCat = { name, emoji, color };
-            state.categories[catModalType].push(newCat);
-            overlayCat.classList.remove('open');
+            const btn = document.getElementById('saveCat');
+            const originalText = btn.textContent;
+            btn.textContent = 'Salvando...';
+            btn.disabled = true;
 
-            if (catModalContext === 'tx') {
-                populateCatSelect(document.getElementById('txCat'), pendingType, name);
-                toggleEmpresaField('tx');
-            } else if (catModalContext === 'rc') {
-                populateCatSelect(document.getElementById('rcCat'), 'despesa', name);
-                toggleEmpresaField('rc');
+            try {
+                const newCat = { name, emoji, color };
+                await supabaseClient.from('categories').insert({
+                    name, type: catModalType, emoji, color
+                });
+                state.categories[catModalType].push(newCat);
+                overlayCat.classList.remove('open');
+
+                if (catModalContext === 'tx') {
+                    populateCatSelect(document.getElementById('txCat'), pendingType, name);
+                    toggleEmpresaField('tx');
+                } else if (catModalContext === 'rc') {
+                    populateCatSelect(document.getElementById('rcCat'), 'despesa', name);
+                    toggleEmpresaField('rc');
+                }
+
+                catModalContext = null;
+                renderAll();
+                saveState();
+            } catch(e) {
+                console.error(e);
+                alert('Erro ao salvar categoria no banco.');
+            } finally {
+                btn.textContent = originalText;
+                btn.disabled = false;
             }
-
-            catModalContext = null;
-            renderAll();
-            saveState();
         });
 
         /* ---------------- Auto-generation of recurring transactions ---------------- */
-        document.getElementById('genMonth').addEventListener('click', () => {
+        document.getElementById('genMonth').addEventListener('click', async () => {
             if (!state.recurring.length) { alert('Cadastre primeiro alguma conta fixa.'); return; }
             const generated = [];
+            const inserts = [];
+            
             state.recurring.forEach(rc => {
                 // Check if already has a transaction with this recurId in the current month
                 const exists = state.transactions.some(t => t.recurId === rc.id && t.date.slice(0, 7) === currentMonth);
@@ -1874,25 +1955,32 @@
                     const tx = {
                         id: uid(),
                         date: dateStr,
-                        desc: rc.desc,
+                        "desc": rc.desc,
                         cat: rc.cat,
                         type: 'despesa',
                         val: rc.val,
                         recurId: rc.id
                     };
                     if (rc.empresa) tx.empresa = rc.empresa;
+                    
                     state.transactions.push(tx);
+                    inserts.push(tx);
                     generated.push(rc.desc);
                 }
             });
+            
             if (generated.length) {
-                alert(`Lançamentos gerados para este mês: ${generated.join(', ')}`);
+                try {
+                    const btn = document.getElementById('genMonth');
+                    btn.textContent = 'Gerando...';
+                    await supabaseClient.from('transactions').insert(inserts);
+                    btn.textContent = 'Gerar lançamentos do mês';
+                    alert(`Lançamentos gerados para este mês: ${generated.join(', ')}`);
+                } catch(e) { console.error(e); alert('Erro ao salvar lançamentos no banco.'); }
                 renderAll();
                 saveState();
             } else {
                 alert('Todas as contas fixas deste mês já estão lançadas ou não há nada a gerar.');
-                renderAll();
-                saveState();
             }
         });
 
@@ -2020,11 +2108,14 @@
             if (tx) openEditTx(tx);
         };
 
-        window.delTx = function (id) {
+        window.delTx = async function (id) {
             if (confirm('Excluir este lançamento?')) {
-                state.transactions = state.transactions.filter(t => t.id !== id);
-                renderAll();
-                saveState();
+                try {
+                    await supabaseClient.from('transactions').delete().eq('id', id);
+                    state.transactions = state.transactions.filter(t => t.id !== id);
+                    renderAll();
+                    saveState();
+                } catch(e) { console.error(e); alert('Erro ao excluir no banco.'); }
             }
         };
 
@@ -2066,11 +2157,14 @@
                 }).join('');
             }
         }
-        window.delRecur = function (id) {
+        window.delRecur = async function (id) {
             if (confirm('Deseja excluir este agendamento de conta fixa? Lançamentos passados não serão alterados.')) {
-                state.recurring = state.recurring.filter(r => r.id !== id);
-                renderAll();
-                saveState();
+                try {
+                    await supabaseClient.from('recurring_bills').delete().eq('id', id);
+                    state.recurring = state.recurring.filter(r => r.id !== id);
+                    renderAll();
+                    saveState();
+                } catch(e) { console.error(e); alert('Erro ao excluir no banco.'); }
             }
         };
 
@@ -2104,12 +2198,20 @@
     `;
             }).join('');
         }
-        window.updateBudget = function (cat, val) {
+        window.updateBudget = async function (cat, val) {
             const num = parseFloat(val);
-            if (isNaN(num) || num <= 0) delete state.budgets[cat];
-            else state.budgets[cat] = num;
-            renderBudgets();
-            saveState();
+            try {
+                if (isNaN(num) || num <= 0) {
+                    delete state.budgets[cat];
+                    await supabaseClient.from('budgets').delete().eq('cat_name', cat);
+                } else {
+                    state.budgets[cat] = num;
+                    // Supabase requires upsert to either update or insert
+                    await supabaseClient.from('budgets').upsert({ cat_name: cat, monthly_limit: num });
+                }
+                renderBudgets();
+                saveState();
+            } catch(e) { console.error(e); alert('Erro ao salvar meta no banco.'); }
         };
 
         function renderCategories() {
@@ -2127,22 +2229,33 @@
             document.getElementById('catListReceita').innerHTML = state.categories.receita.map(c => catItemHTML('receita', c)).join('');
             document.getElementById('catListDespesa').innerHTML = state.categories.despesa.map(c => catItemHTML('despesa', c)).join('');
         }
-        window.updateCatColor = function (type, name, color) {
+        window.updateCatColor = async function (type, name, color) {
             const cat = state.categories[type].find(c => c.name === name);
-            if (cat) { cat.color = color; renderAll(); saveState(); }
+            if (cat) { 
+                cat.color = color; 
+                await supabaseClient.from('categories').update({color}).eq('name', name);
+                renderAll(); saveState(); 
+            }
         };
-        window.updateCatEmoji = function (type, name, val) {
+        window.updateCatEmoji = async function (type, name, val) {
             const emoji = val.trim() || '🏷️';
             const cat = state.categories[type].find(c => c.name === name);
-            if (cat) { cat.emoji = emoji; renderAll(); saveState(); }
+            if (cat) { 
+                cat.emoji = emoji; 
+                await supabaseClient.from('categories').update({emoji}).eq('name', name);
+                renderAll(); saveState(); 
+            }
         };
-        window.delCategory = function (type, name) {
+        window.delCategory = async function (type, name) {
             const inUse = state.transactions.some(t => t.type === type && t.cat === name) || state.recurring.some(r => r.cat === name);
             if (inUse) { alert('Não é possível excluir uma categoria que já está sendo utilizada por lançamentos ou contas fixas.'); return; }
             if (confirm(`Deseja realmente excluir a categoria "${name}"?`)) {
-                state.categories[type] = state.categories[type].filter(c => c.name !== name);
-                renderAll();
-                saveState();
+                try {
+                    await supabaseClient.from('categories').delete().eq('name', name);
+                    state.categories[type] = state.categories[type].filter(c => c.name !== name);
+                    renderAll();
+                    saveState();
+                } catch(e) { console.error(e); alert('Erro ao excluir no banco.'); }
             }
         };
 
@@ -2232,29 +2345,36 @@
             }
         }
 
-        window.toggleBillPaid = function (recurId, isPaid) {
-            if (isPaid) {
-                const rc = state.recurring.find(r => r.id === recurId);
-                if (!rc) return;
-                const day = String(Math.min(rc.day, 28)).padStart(2, '0');
-                state.transactions.push({
-                    id: uid(),
-                    type: 'despesa',
-                    date: `${currentMonth}-${day}`,
-                    desc: rc.desc,
-                    cat: rc.cat,
-                    empresa: rc.empresa,
-                    val: rc.val,
-                    recurId: rc.id
-                });
-            } else {
-                const txIndex = state.transactions.findIndex(t => t.recurId === recurId && t.date.startsWith(currentMonth));
-                if (txIndex !== -1) {
-                    state.transactions.splice(txIndex, 1);
+        window.toggleBillPaid = async function (recurId, isPaid) {
+            try {
+                if (isPaid) {
+                    const rc = state.recurring.find(r => r.id === recurId);
+                    if (!rc) return;
+                    const day = String(Math.min(rc.day, 28)).padStart(2, '0');
+                    const tx = {
+                        id: uid(),
+                        type: 'despesa',
+                        date: `${currentMonth}-${day}`,
+                        "desc": rc.desc,
+                        cat: rc.cat,
+                        val: rc.val,
+                        recurId: rc.id
+                    };
+                    if (rc.empresa) tx.empresa = rc.empresa;
+                    
+                    await supabaseClient.from('transactions').insert(tx);
+                    state.transactions.push(tx);
+                } else {
+                    const txIndex = state.transactions.findIndex(t => t.recurId === recurId && t.date.startsWith(currentMonth));
+                    if (txIndex !== -1) {
+                        const tx = state.transactions[txIndex];
+                        await supabaseClient.from('transactions').delete().eq('id', tx.id);
+                        state.transactions.splice(txIndex, 1);
+                    }
                 }
-            }
-            saveState();
-            renderAll();
+                saveState();
+                renderAll();
+            } catch(e) { console.error(e); alert('Erro ao alterar status de pagamento no banco.'); }
         };
 
         function renderInsight(txList) {
