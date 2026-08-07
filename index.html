@@ -1669,7 +1669,7 @@
         const supabaseClient = window.supabase.createClient(supabaseUrl, supabaseKey);
 
         let state = {
-            transactions: [],   // {id, date:'YYYY-MM-DD', desc, cat, type:'receita'|'despesa', val, empresa?, recurId?}
+            transactions: [],   // {id, date:'YYYY-MM-DD', desc, cat, type:'receita'|'despesa', val, empresa?, recurid?}
             recurring: [],      // {id, desc, cat, val, day, empresa?}
             budgets: {},         // {cat: monthlyLimit}
             categories: JSON.parse(JSON.stringify(DEFAULT_CATEGORIES))
@@ -1857,7 +1857,7 @@
                     const tx = { id: uid(), date, "desc": desc, cat, type: pendingType, val };
                     if (isContasCat(cat) && empresa) tx.empresa = empresa;
                     if (window._pendingRecurId) {
-                        tx.recurId = window._pendingRecurId;
+                        tx.recurid = window._pendingRecurId;
                     }
                     
                     await supabaseClient.from('transactions').insert(tx);
@@ -2046,7 +2046,7 @@
             
             state.recurring.forEach(rc => {
                 // Check if already has a transaction with this recurId in the current month
-                const exists = state.transactions.some(t => t.recurId === rc.id && t.date.slice(0, 7) === currentMonth);
+                const exists = state.transactions.some(t => t.recurid === rc.id && t.date.slice(0, 7) === currentMonth);
                 if (!exists && !rc.is_variable) {
                     const dateStr = currentMonth + '-' + String(rc.day).padStart(2, '0');
                     const tx = {
@@ -2056,7 +2056,7 @@
                         cat: rc.cat,
                         type: 'despesa',
                         val: rc.val,
-                        recurId: rc.id
+                        recurid: rc.id
                     };
                     if (rc.empresa) tx.empresa = rc.empresa;
                     
@@ -2386,7 +2386,7 @@
                 const dueBills = state.recurring.filter(rc => rc.day === day);
                 dueBills.forEach(bill => {
                     // Was it paid/launched in current month?
-                    const launched = txList.find(t => t.recurId === bill.id);
+                    const launched = txList.find(t => t.recurid === bill.id);
                     const overdue = !launched && isThisMonth && today.getDate() > day;
                     const chip = document.createElement('div');
                     chip.className = `cal-chip ${overdue ? 'overdue' : ''}`;
@@ -2411,7 +2411,7 @@
 
                 // Build sorted schedule of recurring bills
                 const billsStatus = state.recurring.map(rc => {
-                    const launched = txList.find(t => t.recurId === rc.id);
+                    const launched = txList.find(t => t.recurid === rc.id);
                     return { bill: rc, launched };
                 }).sort((a, b) => a.bill.day - b.bill.day);
 
@@ -2474,14 +2474,14 @@
                         "desc": rc.desc,
                         cat: rc.cat,
                         val: rc.val,
-                        recurId: rc.id
+                        recurid: rc.id
                     };
                     if (rc.empresa) tx.empresa = rc.empresa;
                     
                     await supabaseClient.from('transactions').insert(tx);
                     state.transactions.push(tx);
                 } else {
-                    const txIndex = state.transactions.findIndex(t => t.recurId === recurId && t.date.startsWith(currentMonth));
+                    const txIndex = state.transactions.findIndex(t => t.recurid === recurId && t.date.startsWith(currentMonth));
                     if (txIndex !== -1) {
                         const tx = state.transactions[txIndex];
                         await supabaseClient.from('transactions').delete().eq('id', tx.id);
