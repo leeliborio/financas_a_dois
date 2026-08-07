@@ -1274,6 +1274,82 @@
             font-weight: 600;
             color: var(--paper);
         }
+
+        /* ---------- Mobile Responsiveness ---------- */
+        @media (max-width: 768px) {
+            .app {
+                flex-direction: column;
+            }
+
+            .floating-nav {
+                position: relative;
+                top: 0;
+                left: 0;
+                width: 100%;
+                border-radius: 0;
+                padding: 20px 20px 10px 20px;
+                box-shadow: none;
+                border-left: none;
+                border-right: none;
+                border-top: none;
+            }
+
+            .nav-menu {
+                flex-direction: row;
+                overflow-x: auto;
+                padding-bottom: 8px;
+                margin-top: 10px;
+                gap: 12px;
+                -ms-overflow-style: none;
+                scrollbar-width: none;
+            }
+            
+            .nav-menu::-webkit-scrollbar {
+                display: none;
+            }
+
+            .navbtn {
+                white-space: nowrap;
+                padding: 10px 12px;
+            }
+
+            .brand {
+                margin: 0;
+            }
+
+            .main {
+                padding: 20px 20px 80px 20px;
+            }
+
+            .passbook {
+                flex-direction: column;
+                align-items: stretch;
+                gap: 20px;
+            }
+
+            .stub {
+                gap: 16px;
+            }
+            
+            .stub-item {
+                flex: 1 1 40%;
+            }
+
+            .btn-primary.openAddTx {
+                width: 100%;
+                align-self: auto !important;
+            }
+
+            .section-head, .topbar {
+                flex-direction: column;
+                align-items: stretch;
+            }
+
+            .month-switch {
+                width: 100%;
+                justify-content: space-between;
+            }
+        }
     </style>
 </head>
 
